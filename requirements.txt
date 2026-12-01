@@ -1,0 +1,3 @@
+ghostgate @ git+https://github.com/Anthony-Voo/self-testing-model
+torch>=2.2
+numpy>=1.24

@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghostgate_cnn"
+version = "0.1.0"
+description = "CNN hardware-trojan detector for the GhostGate self-play game"
+requires-python = ">=3.9"
+dependencies = ["ghostgate @ git+https://github.com/Anthony-Voo/self-testing-model", "torch>=2.2", "numpy>=1.24"]
+
+[tool.setuptools]
+packages = ["ghostgate_cnn"]
