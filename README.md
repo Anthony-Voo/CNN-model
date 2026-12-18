@@ -23,9 +23,68 @@ pip install -r requirements.txt
 python -m ghostgate_cnn.train --run-dir runs/default --git-sync
 ```
 * `--git-sync` backs up to this repo's `checkpoints` branch every 30 min and resumes from it.
-* Model size options: `--cnn-hid`, `--cnn-blocks`, `--cnn-kernel`.
+* Model size options: `--cnn-hid`, `--cnn-blocks`, `--cnn-kernel`, `--cnn-wire`.
 * Shared options: `--threads`, `--eval-every`, and so on. See `python -m ghostgate_cnn.train --help`.
-* Tests: `python -m tests.test_model`.
+* Tests: `python tests/test_model.py`.
+
+## Accuracy first: recall-first training (`runs/recall2`)
+
+Self-play alone left the CNN with a blind spot. On circuits cut from real designs it had never seen
+(`data/test_real.pt`: 1807 trojaned, 1193 clean, trojans from every source in the GhostGate repos) it
+missed 37 trojans and raised an alarm on 14.5% of the clean circuits; nearly all misses were 2-3 gate
+trojans made by the *other* runs' attackers (the RNN run's above all). Catching every one of them needed
+a cutoff that flags 53% of clean circuits.
+
+| checkpoint | cutoff | trojans missed | false alarms | gates/s |
+|---|---|---|---|---|
+| `runs/default/best.pt` (self-play, it 449,400) | its own | 37 / 1807 | 14.5% | 379k |
+| `runs/recall2/balanced.pt` | a miss costs 4 false alarms | 10 / 1807 | 0.9% | 115k |
+| `runs/recall2/strict.pt` | catch all calibration trojans, minus 2 logits | **0 / 1807** | 19.0% | 115k |
+
+Both cutoffs were chosen on other circuits (`data/calib_real.pt`, windows of the training designs), never on
+the test set. `strict.pt` is the "nothing gets through" setting: use it when something downstream (a
+proof, a second model, a person) checks each alarm. It is 3.3x slower than the plain CNN; that was traded
+for accuracy on purpose.
+
+What changed:
+
+1. **`ghostgate_cnn.hardset`** builds labelled circuits ahead of time on all cores, from every trojan
+   source at once, weighted towards the attackers the CNN was missing. Self-play builds circuits one by one
+   inside the training loop, which is why it runs at ~0.1 iterations/s on a CPU.
+2. **`ghostgate_cnn.finetune`** trains on those sets with a loss in which a missed trojan costs 4 false
+   alarms, every insertion must outscore the innocent gates of its circuit, and the circuits the model
+   still gets wrong or nearly wrong are replayed twice per epoch. Two rounds: 16,000 circuits, then 32,000.
+3. **Wire layers** (`--cnn-wire`, `CNNDetector(wire=4)`): four layers between the convolutions that give
+   each gate the state of the gates it is wired to. They start as exact no-ops, so the self-play
+   checkpoint is upgraded in place. With them the model is no longer a pure sequence model: the "same
+   information as the GNN/RNN" comparison at the top of this README holds only for `wire=0`. In a like-for-like
+   run they lowered false alarms at 99% catch from 26% to 20%; most of the gain comes from points 1-2.
+4. **More real designs** (`designs_extra/`: ISCAS-85/89), 19 more to cut training windows from, and three
+   more that are never trained on (`designs_holdout/`).
+5. **`ghostgate_cnn.calibrate`** sets the cutoff by an explicit policy, on circuits like the ones the
+   detector will be used on. A cutoff tuned on random synthetic circuits is wrong for real hardware.
+6. **`ghostgate_cnn.exam`** reports misses per trojan source and what catching all of them costs.
+
+```bash
+python -m ghostgate_cnn.hardset  --out data/train.pt      --n 16000 --seed 1000000
+python -m ghostgate_cnn.hardset  --out data/calib.pt      --n 2000  --seed 5000000 --levels 4,5,6,7,8,9
+python -m ghostgate_cnn.hardset  --out data/calib_real.pt --n 2000  --seed 6000000 --levels 4,5,6,7,8,9 --real-frac 1
+python -m ghostgate_cnn.hardset  --out data/test_real.pt  --n 3000  --seed 9500000 --levels 4,5,6,7,8,9 --real-frac 1 --split holdout
+python -m ghostgate_cnn.finetune --from runs/default/best.pt --data data/train.pt --calib data/calib.pt --out runs/recall --wire 4
+python -m ghostgate_cnn.calibrate runs/recall/latest.pt --calib data/calib_real.pt --out runs/recall/strict.pt --catch 1.0 --margin 2
+python -m ghostgate_cnn.exam runs/default/best.pt runs/recall/strict.pt --data data/test_real.pt
+python -m ghostgate_cnn.train --run-dir runs/recall --cnn-wire 4      # more self-play from the fine-tuned model
+```
+
+Limits, measured:
+
+* **Random synthetic circuits stay hard.** There the fine-tuned CNN (balanced cutoff) still misses 36 of 1246 trojans at a 5.5%
+  false-alarm rate (the self-play checkpoint: 210 of 1246 at 0.8%), and catching all of them would flag almost every
+  clean circuit: a 2-gate trojan in random logic looks like the random logic around it.
+* The trojans in the test set come from the same attackers the training set used (other circuits, other
+  seeds, real designs never trained on). A new kind of attacker has not been tested.
+* Zero misses is a result on this test set, not a guarantee.
+* Scoring a circuit under several gate orderings (`CNNDetector.score(views=K)`) was tried and did not help.
 
 ## Compare against the GNN and RNN
 From any folder where all three packages are installed:
