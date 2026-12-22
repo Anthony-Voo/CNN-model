@@ -15,6 +15,15 @@ Accuracy options (both off by default, so older checkpoints load and behave exac
            plus a payload) are invisible without this. Each layer's last weight starts at zero, so a
            trained plain CNN can be upgraded in place (ghostgate_cnn.finetune) without losing anything.
 
+  regs=1   register-aware. Flip-flops are cut before the CNN sees a design, so a counter is a set of inputs and
+           outputs with nothing to show that it feeds itself, and a trigger flag is an input like any other.
+           Trojans built from those went straight past the plain CNN. With regs=1 every gate also gets
+           7 features (is it a register, a pin, does it drive a register, how does it behave over 64 clock
+           cycles from reset; see ghostgate.registers), and each wire layer also passes state between a
+           register's output and its own next-state net, so loops through registers become visible. The new
+           weights start at zero too. `x` then has the extra columns appended, and each register is an extra
+           edge D -> Q: the only edges that end in an input. Without them it scores as if none were known.
+
   score(..., views=K)   test-time: score the circuit under K orderings (same-depth gates shuffled)
            and keep each gate's highest score. K times slower, fewer misses.
 """
@@ -23,6 +32,7 @@ import torch.nn as nn
 
 from ghostgate import circuit as C
 from ghostgate import sequence as S
+from ghostgate.registers import NUM_EXTRA
 
 
 def wire_agg(h, src, dst):
@@ -44,12 +54,16 @@ def wire_agg(h, src, dst):
 
 
 class CNNDetector(nn.Module):
-    def __init__(self, in_dim=C.NUM_FEATURES, hid=96, blocks=8, kernel=5, wire=0):
+    def __init__(self, in_dim=C.NUM_FEATURES, hid=96, blocks=8, kernel=5, wire=0, regs=0):
         super().__init__()
         assert kernel % 2 == 1, "kernel must be odd"
         self.config = dict(in_dim=in_dim, hid=hid, blocks=blocks, kernel=kernel)
         if wire:
             self.config["wire"] = wire  # only stored when on: plain checkpoints keep their old config
+        self.in_dim, self.regs = in_dim, int(regs)
+        if regs:
+            assert wire, "regs needs wire layers"
+            self.config["regs"] = 1
         self.inp = nn.Sequential(nn.Linear(S.SUMMARY_MULT * in_dim, hid), nn.ReLU(), nn.Linear(hid, hid))
         self.norms = nn.ModuleList(nn.LayerNorm(hid) for _ in range(blocks))
         self.convs = nn.ModuleList()
@@ -68,11 +82,19 @@ class CNNDetector(nn.Module):
             nn.init.zeros_(w[-1].weight)
             nn.init.zeros_(w[-1].bias)
 
+        if regs:
+            self.reg_inp = nn.Sequential(nn.Linear(S.SUMMARY_MULT * NUM_EXTRA, hid), nn.ReLU(), nn.Linear(hid, hid))
+            self.reg_wires = nn.ModuleList(
+                nn.Sequential(nn.Linear(3 * hid, hid), nn.ReLU(), nn.Linear(hid, hid)) for _ in self.wire_at)
+            for m in [self.reg_inp, *self.reg_wires]:
+                nn.init.zeros_(m[-1].weight)
+                nn.init.zeros_(m[-1].bias)
+
     def receptive_field(self):
         k = self.config["kernel"]
         return 1 + sum((k - 1) * 2 ** (i % 4) for i in range(self.config["blocks"]))
 
-    def _wire(self, k, z, idx, src, dst):
+    def _wire(self, k, z, idx, src, dst, reg=None):
         """z [B, H, L] -> z + (update from each gate's wired neighbours)."""
         order, b, pos = idx
         rows = z.transpose(1, 2)[b, pos]                    # gate states, in sequence order
@@ -80,23 +102,38 @@ class CNNDetector(nn.Module):
         h[order] = rows                                      # ... back in gate-number order
         hn = self.wire_norms[k](h)
         upd = self.wires[k](torch.cat([hn, wire_agg(hn, src, dst)], -1))
+        if reg is not None:
+            rd, rq = reg  # state of my next-state net (if I am a register) | of the registers I drive
+            a = torch.zeros_like(hn).index_copy_(0, rq, hn[rd])
+            cnt = hn.new_zeros(hn.size(0)).index_add_(0, rd, hn.new_ones(rd.numel()))
+            b2 = torch.zeros_like(hn).index_add_(0, rd, hn[rq]) / cnt.clamp(min=1)[:, None]
+            upd = upd + self.reg_wires[k](torch.cat([hn, a, b2], -1))
         d = z.new_zeros(z.size(0), z.size(2), z.size(1))
         d[b, pos] = upd[order]
         return z + d.transpose(1, 2)
 
     def forward(self, x, src, dst, batch=None, random_ties=None):
+        reg = None
+        if self.regs:
+            xr = x[:, self.in_dim:]
+            x = x[:, :self.in_dim]
+            loop = x[dst, C.PI] == 1  # only a register link ends in an input
+            reg = (src[loop], dst[loop])
+            src, dst = src[~loop], dst[~loop]
         h = self.inp(S.local_summary(x, src, dst))
+        if reg is not None and xr.size(1):
+            h = h + self.reg_inp(S.local_summary(xr, src, dst))
         ties = self.training if random_ties is None else random_ties
         seq, mask, idx, _ = S.to_sequences(h, x, batch, random_ties=ties)
         m = mask.unsqueeze(1).to(seq.dtype)                 # [B, 1, L]
         z = seq.transpose(1, 2) * m                          # [B, H, L]
         if -1 in self.wire_at:
-            z = self._wire(0, z, idx, src, dst)
+            z = self._wire(0, z, idx, src, dst, reg)
         for i, (norm, conv) in enumerate(zip(self.norms, self.convs)):  # pre-norm residual blocks; padding kept at 0
             y = norm(z.transpose(1, 2)).transpose(1, 2) * m
             z = z + conv(y) * m
             if i in self.wire_at:
-                z = self._wire(self.wire_at.index(i), z, idx, src, dst)
+                z = self._wire(self.wire_at.index(i), z, idx, src, dst, reg)
         logits = self.head(z.transpose(1, 2)).squeeze(-1)  # [B, L]
         return S.from_sequences(logits, idx)
 

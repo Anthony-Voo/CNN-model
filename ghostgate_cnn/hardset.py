@@ -15,7 +15,7 @@ teacher). A design may hold 1-3 insertions. Real-design windows come from the tr
 (--split train) or only from the held-out designs (--split holdout).
 
 --seq-frac F makes that share of the trojaned circuits use register / pin trojans (kinds seq:counter,
-seq:event, seq:fsm, seq:flag, seq:pin; see ghostgate.seqtrojan). --benign-frac adds ordinary counters, state
+seq:event, seq:fsm, seq:flag, seq:write; see ghostgate.seqtrojan). --benign-frac adds ordinary counters, state
 machines, capture registers and resets, unlabelled, to that share of ALL circuits, clean ones included.
 Without it the detector would learn to flag every counter, so it defaults to 0.5 when --seq-frac is used.
 """
@@ -31,7 +31,9 @@ import torch
 
 from ghostgate import circuit as C
 from ghostgate import realdesigns as RD
+from ghostgate import registers as RG
 from ghostgate import seqtrojan as SEQ
+from ghostgate import selfplay as SP
 from ghostgate.models import Attacker
 from ghostgate.selfplay import EPS, graph, level_cfg
 
@@ -132,14 +134,14 @@ def insert(rng, c, kind, actors, tries=6):
         if kind == "expert":
             d = expert.demo(actors.gen, c, vals, x, hint.numpy() > 0, vmask, allowed, rng, EPS)
             if d is not None:
-                return d[2][0]
+                return RG.carry(c, d[2][0])
             continue
         a, _, _ = actors.gen.act(x, g["src"], g["dst"], vmask, allowed)
         if a is None:
             continue
         out = build.assemble(c, a["victim"], a["ops"], a["payload_style"], rng, p1=vals.mean(1))
         if out is not None and out[3] and out[2] <= EPS:
-            return out[0]
+            return RG.carry(c, out[0])
     return None
 
 
@@ -155,6 +157,9 @@ def make(seed, level, kind, lib, real_frac, actors, n_troj=1, benign_frac=0.0):
             c, source = lib.window(rng, ng), "real"
         else:
             c, source = C.random_circuit(rng, int(rng.integers(*cfg["inputs"])), ng), "synth"
+        if SP.VIEW["regs"]:  # own random stream: the circuits stay the same with and without --regs
+            r2 = np.random.default_rng(seed + 77)
+            c = RG.disguise(c, r2) if c.regs is not None else RG.invent(c, r2)
         if benign_frac and rng.random() < benign_frac:
             for _ in range(int(rng.integers(1, 4))):
                 c = SEQ.add_benign(rng, c)
@@ -267,8 +272,11 @@ def main(argv=None):
     ap.add_argument("--benign-frac", type=float, default=None,
                     help="share of all circuits given ordinary counters, state machines, ... (default: 0.5 with "
                          "--seq-frac, else 0)")
+    ap.add_argument("--regs", action="store_true",
+                    help="store the register view too (ghostgate.registers), for a CNN with regs=1")
     ap.add_argument("--workers", type=int, default=None)
     a = ap.parse_args(argv)
+    SP.VIEW["regs"] = a.regs
     gs = build(a.n, a.seed, [int(x) for x in a.levels.split(",")], a.split, a.clean_frac, a.multi_frac, a.real_frac,
                a.workers, kinds=a.kinds.split(",") if a.kinds else None,
                designs=a.designs.split(",") if a.designs else None, seq_frac=a.seq_frac,

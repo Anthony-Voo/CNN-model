@@ -34,7 +34,7 @@ def score(det, gs, views=1, max_nodes=60000):
         while j < len(order) and (j == i or n + gs[order[j]]["x"].size(0) <= max_nodes):
             n += gs[order[j]]["x"].size(0)
             j += 1
-        b = collate([gs[k] for k in order[i:j]])
+        b = collate([gs[k] for k in order[i:j]], regs=getattr(det, "regs", 0))
         if views > 1 and hasattr(det, "score"):
             lg = det.score(b["x"], b["src"], b["dst"], b["batch"], views=views)
         else:

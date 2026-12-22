@@ -101,10 +101,17 @@ python -m ghostgate_cnn.finetune --from runs/recall3/best.pt --data data/train_r
 python -m ghostgate_cnn.exam runs/recall3/best.pt runs/reg/best.pt --data data/test_reg.pt
 ```
 
+**Register-aware CNN (`--regs`).** The plain CNN cannot see that a counter feeds itself, or that a flag never
+moves after reset, because flip-flops are cut before it looks. With `regs=1` it gets both (see `model.py` and
+`ghostgate.registers`). An existing checkpoint is upgraded in place and scores exactly as before until trained:
+add `--regs` to all three `hardset` commands and to `finetune`. Continue self-play with
+`ghostgate_cnn.train --run-dir runs/reg --cnn-wire 4 --cnn-regs 1 --seq-n 6`. In self-play its batches skip the
+trojan maker's circuits, which carry no register view; `hardset` includes them.
+
 * `--seq-frac 0` (the default) builds exactly the sets it built before.
 * In self-play, `ghostgate_cnn.train --seq-n 6` adds 6 of them, and 6 clean circuits, to every detector batch.
-* Some are ambiguous by nature: "copy a word into registers when a pin is high" is also what an ordinary
-  register with an enable does. A netlist-only detector cannot separate the two.
+* They follow the GhostGate rules: no new ports and at most 250 added gates (0.5% of a 50,000-cell netlist).
+  Trojans that need a new pin, as in several GHOST designs, are left out (`seqtrojan.insert(ports=True)`).
 * Keep GHOST and other public benchmarks for testing. Never add them to these sets.
 
 ## Compare against the GNN and RNN

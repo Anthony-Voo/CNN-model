@@ -17,11 +17,14 @@ def add_args(ap):
                    help="wire layers (0 = plain CNN). Must match the checkpoint being resumed: a plain run is "
                         "upgraded with ghostgate_cnn.finetune, not by changing this flag")
 
+    g.add_argument("--cnn-regs", type=int, default=0,
+                   help="1 = register-aware CNN. Like --cnn-wire, it must match the checkpoint being resumed")
+
 
 def main(argv=None):
     selfplay.main(argv, add_args=add_args,
                   make_detector=lambda a: CNNDetector(hid=a.cnn_hid, blocks=a.cnn_blocks, kernel=a.cnn_kernel,
-                                                      wire=a.cnn_wire))
+                                                      wire=a.cnn_wire, regs=a.cnn_regs))
 
 
 if __name__ == "__main__":

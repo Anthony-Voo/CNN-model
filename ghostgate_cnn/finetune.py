@@ -91,6 +91,8 @@ def main(argv=None):
     ap.add_argument("--calib", required=True, help="separate set for choosing the cutoff and the best epoch")
     ap.add_argument("--out", default="runs/recall")
     ap.add_argument("--wire", type=int, default=None, help="wire layers (default: keep the checkpoint's)")
+    ap.add_argument("--regs", action="store_true",
+                    help="upgrade to a register-aware CNN (see model.py); the sets must be built with hardset --regs")
     ap.add_argument("--epochs", type=float, default=6)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--lr-new", type=float, default=1e-3, help="learning rate of layers the checkpoint did not have")
@@ -119,6 +121,8 @@ def main(argv=None):
     cfg = dict(old.config)
     if a.wire is not None:
         cfg["wire"] = a.wire
+    if a.regs:
+        cfg["regs"] = 1
     det = CNNDetector(**cfg)
     missing = det.load_state_dict(old.state_dict(), strict=False).missing_keys
     new = [p for n, p in det.named_parameters() if n in set(missing)]
@@ -155,7 +159,7 @@ def main(argv=None):
     def save(path, m):
         st = dict(ck["state"], thr=m["cutoff"])
         out = dict(ck, det=det.state_dict(), det_spec=detector_spec(det), threshold=m["cutoff"], state=st,
-                   args=dict(ck.get("args", {}), cnn_wire=cfg.get("wire", 0)),
+                   args=dict(ck.get("args", {}), cnn_wire=cfg.get("wire", 0), cnn_regs=cfg.get("regs", 0)),
                    opt_d=torch.optim.Adam(det.parameters(), lr=ck.get("args", {}).get("lr_det", 1e-3)).state_dict(),
                    finetune=dict(vars(a), calib=m))
         atomic_save(out, path)
@@ -186,7 +190,7 @@ def main(argv=None):
             for g in opt.param_groups:
                 g["lr"] = g["base"] * warm * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * frac)))
             done = ep == n_epochs - 1 and k == len(plan) - 1
-            b = collate([gs[i] for i in ids])
+            b = collate([gs[i] for i in ids], regs=det.regs)
             logit = det(b["x"], b["src"], b["dst"], b["batch"])
             pos = b["y"].sum().clamp(min=1)
             pw = ((b["y"].numel() - pos) / pos).clamp(max=50.0)
