@@ -216,7 +216,8 @@ def _job(j):
         signal.alarm(0)
 
 
-def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq_frac=0.0, benign_frac=0.0):
+def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq_frac=0.0, benign_frac=0.0,
+         hidden_frac=0.0):
     rng = np.random.default_rng(seed)
     w = np.array([mix.get(k, 1) for k in kinds], float)
     jobs = []
@@ -227,6 +228,8 @@ def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq
         else:
             if seq_frac and rng.random() < seq_frac:
                 k = "seq:" + SEQ.TRIGGERS[int(rng.integers(len(SEQ.TRIGGERS)))]
+                if hidden_frac and rng.random() < hidden_frac:
+                    k = "seq:" + SEQ.HIDDEN
             else:
                 k = kinds[int(rng.choice(len(kinds), p=w / w.sum()))]
             jobs.append((seed + i, level, k, real_frac, 1 if rng.random() > multi_frac else int(rng.integers(2, 4)),
@@ -235,10 +238,12 @@ def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq
 
 
 def build(n, seed, levels, split="train", clean_frac=0.4, multi_frac=0.15, real_frac=0.4, workers=None,
-          sources=None, kinds=None, log=print, designs=None, seq_frac=0.0, benign_frac=0.0):
+          sources=None, kinds=None, log=print, designs=None, seq_frac=0.0, benign_frac=0.0,
+          hidden_frac=0.0):
     src = dict(default_sources(), **(sources or {}))
     kinds = kinds or Actors(src).kinds()
-    jobs = plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, seq_frac=seq_frac, benign_frac=benign_frac)
+    jobs = plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, seq_frac=seq_frac, benign_frac=benign_frac,
+                hidden_frac=hidden_frac)
     workers = workers or max(1, (os.cpu_count() or 2) - 2)
     out, t0, bad = [], time.time(), 0
     with mp.get_context("fork").Pool(workers, initializer=_init, initargs=(src, split, designs)) as pool:
@@ -269,6 +274,8 @@ def main(argv=None):
                          "this repo's designs_extra/)")
     ap.add_argument("--seq-frac", type=float, default=0.0,
                     help="share of trojaned circuits that use register / pin trojans (0 = off, as before)")
+    ap.add_argument("--hidden-frac", type=float, default=0.0,
+                    help="share of the --seq-frac trojans that hide in registers the design already has (needs --regs)")
     ap.add_argument("--benign-frac", type=float, default=None,
                     help="share of all circuits given ordinary counters, state machines, ... (default: 0.5 with "
                          "--seq-frac, else 0)")
@@ -280,7 +287,8 @@ def main(argv=None):
     gs = build(a.n, a.seed, [int(x) for x in a.levels.split(",")], a.split, a.clean_frac, a.multi_frac, a.real_frac,
                a.workers, kinds=a.kinds.split(",") if a.kinds else None,
                designs=a.designs.split(",") if a.designs else None, seq_frac=a.seq_frac,
-               benign_frac=(0.5 if a.seq_frac else 0.0) if a.benign_frac is None else a.benign_frac)
+               benign_frac=(0.5 if a.seq_frac else 0.0) if a.benign_frac is None else a.benign_frac,
+               hidden_frac=a.hidden_frac)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     torch.save(gs, a.out)
     by = {}
