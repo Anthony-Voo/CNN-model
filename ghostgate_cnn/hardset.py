@@ -20,10 +20,12 @@ machines, capture registers and resets, unlabelled, to that share of ALL circuit
 Without it the detector would learn to flag every counter, so it defaults to 0.5 when --seq-frac is used.
 """
 import argparse
+import ctypes
 import multiprocessing as mp
 import os
 import random
 import signal
+import threading
 import time
 
 import numpy as np
@@ -185,8 +187,10 @@ def make(seed, level, kind, lib, real_frac, actors, n_troj=1, benign_frac=0.0, r
 _W = {}
 
 
-def _init(src, split, designs=None):
+def _init(src, split, designs=None, regs=None):
     torch.set_num_threads(1)
+    if regs is not None:  # a spawned worker (Windows, macOS) does not inherit this
+        SP.VIEW["regs"] = regs
     _W["designs"] = designs
     _W["actors"] = Actors(src)
     libs = {}
@@ -199,6 +203,7 @@ def _init(src, split, designs=None):
     _W["lib"] = RD.Library(libs)
 
 
+START = None      # how worker processes start; None = fork where it exists, else spawn (Windows)
 JOB_SECONDS = 90  # a rare window makes the pure-Python liveness proof run for hours: skip it
 
 
@@ -206,10 +211,23 @@ def _too_long(*_):
     raise TimeoutError("circuit took too long to build")
 
 
+def _start_clock(seconds):
+    """Raise TimeoutError in this thread after `seconds`; returns the function that cancels it."""
+    if hasattr(signal, "SIGALRM"):
+        signal.signal(signal.SIGALRM, _too_long)
+        signal.alarm(seconds)
+        return lambda: signal.alarm(0)
+    # Windows has no SIGALRM: a timer thread raises it here at the next Python instruction
+    me = ctypes.c_ulong(threading.get_ident())
+    t = threading.Timer(seconds, ctypes.pythonapi.PyThreadState_SetAsyncExc, (me, ctypes.py_object(TimeoutError)))
+    t.daemon = True
+    t.start()
+    return t.cancel
+
+
 def _job(j):
     seed, level, kind, real_frac, n_troj, benign_frac, resynth_frac = j
-    signal.signal(signal.SIGALRM, _too_long)
-    signal.alarm(JOB_SECONDS)
+    stop = _start_clock(JOB_SECONDS)
     try:
         g = make(seed, level, kind, _W["lib"], real_frac, _W["actors"], n_troj, benign_frac, resynth_frac)
         # numpy across the process boundary (torch would park every tensor in shared memory)
@@ -219,7 +237,7 @@ def _job(j):
             raise
         return dict(error=f"{type(e).__name__}: {e}", kind=kind, seed=seed)
     finally:
-        signal.alarm(0)
+        stop()
 
 
 def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq_frac=0.0, benign_frac=0.0,
@@ -252,7 +270,8 @@ def build(n, seed, levels, split="train", clean_frac=0.4, multi_frac=0.15, real_
                 hidden_frac=hidden_frac, resynth_frac=resynth_frac)
     workers = workers or max(1, (os.cpu_count() or 2) - 2)
     out, t0, bad = [], time.time(), 0
-    with mp.get_context("fork").Pool(workers, initializer=_init, initargs=(src, split, designs)) as pool:
+    ctx = mp.get_context("fork" if START is None and "fork" in mp.get_all_start_methods() else START or "spawn")
+    with ctx.Pool(workers, initializer=_init, initargs=(src, split, designs, SP.VIEW["regs"])) as pool:
         for i, g in enumerate(pool.imap_unordered(_job, jobs, chunksize=4)):
             if g is None or "error" in g:
                 bad += 1

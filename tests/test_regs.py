@@ -76,3 +76,28 @@ def test_gradients_reach_the_new_layers():
 if __name__ == "__main__":
     for f in [v for k, v in list(globals().items()) if k.startswith("test_")]:
         f(); print("ok", f.__name__)
+
+
+def test_slow_circuits_are_skipped_without_sigalrm():
+    """Windows has no SIGALRM; a circuit that takes too long must still be skipped, not hang the build."""
+    import time
+    from ghostgate_cnn import hardset as H
+
+    def slow(*_):
+        t = time.time()
+        while time.time() - t < 20:
+            pass
+
+    old = H.make, H.JOB_SECONDS, H.signal, dict(H._W)
+    H.make, H.JOB_SECONDS, H.signal = slow, 1, object()
+    H._W.update(lib=None, actors=None)
+    try:
+        for _ in range(3):
+            assert "TimeoutError" in H._job((1, 4, "clean", 0, 0, 0, 0))["error"]
+        H.make = lambda *_: None
+        assert H._job((1, 4, "clean", 0, 0, 0, 0)) is None
+        time.sleep(1.5)                       # a cancelled clock never fires
+    finally:
+        H.make, H.JOB_SECONDS, H.signal = old[:3]
+        H._W.clear()
+        H._W.update(old[3])

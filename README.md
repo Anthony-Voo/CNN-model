@@ -108,6 +108,29 @@ add `--regs` to all three `hardset` commands and to `finetune`. Continue self-pl
 `ghostgate_cnn.train --run-dir runs/reg --cnn-wire 4 --cnn-regs 1 --seq-n 6`. In self-play its batches skip the
 trojan maker's circuits, which carry no register view; `hardset` includes them.
 
+**Synthesize trojan and host together (`--resynth-frac`, `--hidden-frac`).** Trojans added to a finished netlist
+look bolted on, and the CNN learned that look: on 80 test trojans the register-aware CNN caught 76 as built and 22
+after the same circuits went through synthesis as one design. Real trojans always go through it. `--resynth-frac 0.8`
+does that to 80% of the circuits, clean ones included. `--hidden-frac 0.1` makes 10% of the register trojans use
+only registers the design already has. Both need `--regs`; the first needs `yosys` on the PATH (OSS CAD Suite).
+
+```bash
+python -m ghostgate_cnn.hardset --regs --out data/train_joint.pt --n 16000 --seed 1100000 --seq-frac 0.55 --real-frac 0.6 --hidden-frac 0.1 --resynth-frac 0.8
+python -m ghostgate_cnn.hardset --regs --out data/calib_joint.pt --n 2000 --seed 5000000 --seq-frac 0.5 --real-frac 0.7 --hidden-frac 0.1 --resynth-frac 1
+python -m ghostgate_cnn.finetune --from runs/joint/start.pt --regs --data data/train_joint.pt --calib data/calib_joint.pt --out runs/joint
+```
+
+Held-out synthesized set, 420 trojaned and 280 clean, after 5,100 training circuits:
+
+| Model | AUC | Caught, cutoff at 10% false alarms on calibration | False alarms there |
+|---|---|---|---|
+| Register-aware, bolted-on training | 0.796 | 155 | 25 |
+| Same, plus joint synthesis | 0.925 | 334 | 31 |
+
+This has not carried over to GHOST. At those cutoffs the two catch 2 and 1 of 13, each with one false alarm on
+9 clean designs. The cutoff `finetune` picks by default is recall-first and flags 42% of clean test circuits, so
+pick one with `ghostgate_cnn.calibrate` before scanning real designs.
+
 * `--seq-frac 0` (the default) builds exactly the sets it built before.
 * In self-play, `ghostgate_cnn.train --seq-n 6` adds 6 of them, and 6 clean circuits, to every detector batch.
 * They follow the GhostGate rules: no new ports and at most 250 added gates (0.5% of a 50,000-cell netlist).
