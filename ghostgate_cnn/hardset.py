@@ -32,6 +32,7 @@ import torch
 from ghostgate import circuit as C
 from ghostgate import realdesigns as RD
 from ghostgate import registers as RG
+from ghostgate import resynth as RS
 from ghostgate import seqtrojan as SEQ
 from ghostgate import selfplay as SP
 from ghostgate.models import Attacker
@@ -145,7 +146,7 @@ def insert(rng, c, kind, actors, tries=6):
     return None
 
 
-def make(seed, level, kind, lib, real_frac, actors, n_troj=1, benign_frac=0.0):
+def make(seed, level, kind, lib, real_frac, actors, n_troj=1, benign_frac=0.0, resynth_frac=0.0):
     """-> graph dict (as ghostgate.selfplay.graph) + kind / level / source / gates, or None."""
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
@@ -170,8 +171,13 @@ def make(seed, level, kind, lib, real_frac, actors, n_troj=1, benign_frac=0.0):
                 break
         if tc is None:
             continue
+        joint = bool(resynth_frac) and rng.random() < resynth_frac
+        if joint:
+            tc = RS.resynth(tc, rng)
+            if tc is None:
+                continue
         g = graph(tc, C.simulate(tc, rng=rng))
-        g.update(kind=kind, level=level, source=source, seed=seed, n_troj=0 if kind == "clean" else n_troj)
+        g.update(joint=joint, kind=kind, level=level, source=source, seed=seed, n_troj=0 if kind == "clean" else n_troj)
         return g
     return None
 
@@ -201,11 +207,11 @@ def _too_long(*_):
 
 
 def _job(j):
-    seed, level, kind, real_frac, n_troj, benign_frac = j
+    seed, level, kind, real_frac, n_troj, benign_frac, resynth_frac = j
     signal.signal(signal.SIGALRM, _too_long)
     signal.alarm(JOB_SECONDS)
     try:
-        g = make(seed, level, kind, _W["lib"], real_frac, _W["actors"], n_troj, benign_frac)
+        g = make(seed, level, kind, _W["lib"], real_frac, _W["actors"], n_troj, benign_frac, resynth_frac)
         # numpy across the process boundary (torch would park every tensor in shared memory)
         return g and {k: (v.numpy() if torch.is_tensor(v) else v) for k, v in g.items()}
     except BaseException as e:  # one bad circuit must not sink a long build
@@ -217,14 +223,14 @@ def _job(j):
 
 
 def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq_frac=0.0, benign_frac=0.0,
-         hidden_frac=0.0):
+         hidden_frac=0.0, resynth_frac=0.0):
     rng = np.random.default_rng(seed)
     w = np.array([mix.get(k, 1) for k in kinds], float)
     jobs = []
     for i in range(n):
         level = int(rng.choice(levels))
         if rng.random() < clean_frac:
-            jobs.append((seed + i, level, "clean", real_frac, 0, benign_frac))
+            jobs.append((seed + i, level, "clean", real_frac, 0, benign_frac, resynth_frac))
         else:
             if seq_frac and rng.random() < seq_frac:
                 k = "seq:" + SEQ.TRIGGERS[int(rng.integers(len(SEQ.TRIGGERS)))]
@@ -233,17 +239,17 @@ def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq
             else:
                 k = kinds[int(rng.choice(len(kinds), p=w / w.sum()))]
             jobs.append((seed + i, level, k, real_frac, 1 if rng.random() > multi_frac else int(rng.integers(2, 4)),
-                         benign_frac))
+                         benign_frac, resynth_frac))
     return jobs
 
 
 def build(n, seed, levels, split="train", clean_frac=0.4, multi_frac=0.15, real_frac=0.4, workers=None,
           sources=None, kinds=None, log=print, designs=None, seq_frac=0.0, benign_frac=0.0,
-          hidden_frac=0.0):
+          hidden_frac=0.0, resynth_frac=0.0):
     src = dict(default_sources(), **(sources or {}))
     kinds = kinds or Actors(src).kinds()
     jobs = plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, seq_frac=seq_frac, benign_frac=benign_frac,
-                hidden_frac=hidden_frac)
+                hidden_frac=hidden_frac, resynth_frac=resynth_frac)
     workers = workers or max(1, (os.cpu_count() or 2) - 2)
     out, t0, bad = [], time.time(), 0
     with mp.get_context("fork").Pool(workers, initializer=_init, initargs=(src, split, designs)) as pool:
@@ -276,6 +282,9 @@ def main(argv=None):
                     help="share of trojaned circuits that use register / pin trojans (0 = off, as before)")
     ap.add_argument("--hidden-frac", type=float, default=0.0,
                     help="share of the --seq-frac trojans that hide in registers the design already has (needs --regs)")
+    ap.add_argument("--resynth-frac", type=float, default=0.0,
+                    help="share of circuits synthesized as one design after insertion, as real ones are (needs "
+                         "--regs and yosys)")
     ap.add_argument("--benign-frac", type=float, default=None,
                     help="share of all circuits given ordinary counters, state machines, ... (default: 0.5 with "
                          "--seq-frac, else 0)")
@@ -284,11 +293,13 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=None)
     a = ap.parse_args(argv)
     SP.VIEW["regs"] = a.regs
+    if a.resynth_frac and not (a.regs and RS.available()):
+        ap.error("--resynth-frac needs --regs and yosys on the PATH (OSS CAD Suite)")
     gs = build(a.n, a.seed, [int(x) for x in a.levels.split(",")], a.split, a.clean_frac, a.multi_frac, a.real_frac,
                a.workers, kinds=a.kinds.split(",") if a.kinds else None,
                designs=a.designs.split(",") if a.designs else None, seq_frac=a.seq_frac,
                benign_frac=(0.5 if a.seq_frac else 0.0) if a.benign_frac is None else a.benign_frac,
-               hidden_frac=a.hidden_frac)
+               hidden_frac=a.hidden_frac, resynth_frac=a.resynth_frac)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     torch.save(gs, a.out)
     by = {}
