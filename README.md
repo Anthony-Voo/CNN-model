@@ -86,6 +86,27 @@ Limits, measured:
 * Zero misses is a result on this test set, not a guarantee.
 * Scoring a circuit under several gate orderings (`CNNDetector.score(views=K)`) was tried and did not help.
 
+## Register and input-pin trojans (`--seq-frac`)
+
+Every trojan above is a few combinational gates on rare nets. Trojans written in SystemVerilog mostly use
+counters, state machines, sticky flags or an extra input pin instead, and scramble, block or leak whole
+words. `ghostgate.seqtrojan` (in self-testing-model) builds those, plus ordinary counters, state machines,
+capture registers and resets that are labelled clean.
+
+```bash
+python -m ghostgate_cnn.hardset --out data/train_reg.pt --n 16000 --seed 1000000 --seq-frac 0.5
+python -m ghostgate_cnn.hardset --out data/calib_reg.pt --n 2000  --seed 5000000 --seq-frac 0.5 --real-frac 0.7
+python -m ghostgate_cnn.hardset --out data/test_reg.pt  --n 2000  --seed 9500000 --seq-frac 1 --real-frac 1 --split holdout
+python -m ghostgate_cnn.finetune --from runs/recall3/best.pt --data data/train_reg.pt --calib data/calib_reg.pt --out runs/reg
+python -m ghostgate_cnn.exam runs/recall3/best.pt runs/reg/best.pt --data data/test_reg.pt
+```
+
+* `--seq-frac 0` (the default) builds exactly the sets it built before.
+* In self-play, `ghostgate_cnn.train --seq-n 6` adds 6 of them, and 6 clean circuits, to every detector batch.
+* Some are ambiguous by nature: "copy a word into registers when a pin is high" is also what an ordinary
+  register with an enable does. A netlist-only detector cannot separate the two.
+* Keep GHOST and other public benchmarks for testing. Never add them to these sets.
+
 ## Compare against the GNN and RNN
 From any folder where all three packages are installed:
 ```bash
