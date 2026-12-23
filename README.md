@@ -131,6 +131,28 @@ This has not carried over to GHOST. At those cutoffs the two catch 2 and 1 of 13
 9 clean designs. The cutoff `finetune` picks by default is recall-first and flags 42% of clean test circuits, so
 pick one with `ghostgate_cnn.calibrate` before scanning real designs.
 
+**Whole real designs (`--whole-frac`, `--split calib`).** The CNN trained only on windows, and flagged whole clean
+designs far more often than windows of the same designs. `--whole-frac 0.5` makes half of the real-design circuits
+an entire design of up to `--whole-max` gates, clean and trojaned alike. The real designs come from 33 GitHub
+repositories, and training (`designs_extra/`), calibration (`designs_calib/`) and testing (`designs_holdout/`) never
+share one. Sources and licenses: the README in each folder and `DESIGN_LICENSES.md`.
+
+```bash
+python -m ghostgate_cnn.hardset --regs --out data/train_whole.pt --n 16000 --seed 2100000 --seq-frac 0.55 --real-frac 0.85 --whole-frac 0.5 --hidden-frac 0.1 --resynth-frac 0.8 --clean-frac 0.5
+python -m ghostgate_cnn.hardset --regs --out data/calib_whole.pt --n 1500 --seed 6000000 --split calib --seq-frac 0.6 --real-frac 1 --whole-frac 0.5 --hidden-frac 0.1 --resynth-frac 1 --clean-frac 0.5
+python -m ghostgate_cnn.hardset --regs --out data/test_whole.pt --n 1500 --seed 9700000 --split holdout --seq-frac 0.7 --real-frac 1 --whole-frac 1 --hidden-frac 0.1 --resynth-frac 1 --clean-frac 0.5
+python -m ghostgate_cnn.finetune --from runs/whole/start.pt --regs --data data/train_whole.pt --calib data/calib_whole.pt --out runs/whole
+python -m ghostgate_cnn.calibrate runs/whole/best.pt --calib data/calib_whole.pt --false-alarm 0.1 --out runs/whole/final.pt
+```
+
+After 4,500 training circuits, every cutoff set at 10% false alarms on the calibration designs:
+
+| Model | AUC, held-out designs | Trojans caught there | False alarms there | Untouched whole designs flagged | GHOST caught | GHOST/EPFL clean flagged |
+|---|---|---|---|---|---|---|
+| Register-aware, bolted-on training | 0.681 | 83/294 | 30/306 | 7/45 | 2/13 | 1/9 |
+| Plus joint synthesis | 0.819 | 185/294 | 53/306 | 8/45 | 1/13 | 1/9 |
+| Plus whole designs | 0.893 | 227/294 | 45/306 | 4/45 | 1/13 | 0/9 |
+
 * `--seq-frac 0` (the default) builds exactly the sets it built before.
 * In self-play, `ghostgate_cnn.train --seq-n 6` adds 6 of them, and 6 clean circuits, to every detector batch.
 * They follow the GhostGate rules: no new ports and at most 250 added gates (0.5% of a 50,000-cell netlist).

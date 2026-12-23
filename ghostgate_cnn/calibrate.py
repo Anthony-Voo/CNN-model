@@ -5,7 +5,8 @@
     python -m ghostgate_cnn.calibrate runs/recall/best.pt --calib data/calib_real.pt --out runs/recall/balanced.pt \
                                       --miss-cost 4
 
-Two policies:
+Three policies:
+  --false-alarm F        the cutoff that flags the share F of the calibration set's clean circuits.
   --catch F --margin M   recall first: the highest cutoff that still catches the share F of the calibration
                          trojans (1.0 = all of them), then lowered by M logits as a safety margin for
                          designs the calibration set does not cover. This is the "let nothing through" mode.
@@ -34,6 +35,7 @@ def main(argv=None):
     ap.add_argument("--calib", required=True, help="set(s) from ghostgate_cnn.hardset, comma-separated")
     ap.add_argument("--out", required=True)
     ap.add_argument("--catch", type=float, default=None, help="share of calibration trojans to catch (1.0 = all)")
+    ap.add_argument("--false-alarm", type=float, default=None, help="share of clean calibration circuits to flag")
     ap.add_argument("--margin", type=float, default=0.0, help="extra logits below that cutoff")
     ap.add_argument("--miss-cost", type=float, default=4.0)
     ap.add_argument("--only", default=None, choices=["real", "synth"], help="use only these calibration circuits")
@@ -44,11 +46,15 @@ def main(argv=None):
     for f in a.calib.split(","):
         gs += torch.load(f, weights_only=False)
     if a.only:
-        gs = [g for g in gs if g["source"] == a.only]
+        gs = [g for g in gs if (g["source"] == "synth") == (a.only == "synth")]  # real: windows and whole designs
     det, _ = load_detector(a.checkpoint)
     top = np.array([v.max() for v in score(det, gs)])
     lab = np.array([g["troj"] for g in gs]) == 1
-    if a.catch is not None:
+    if a.false_alarm is not None:
+        neg = np.sort(top[~lab])[::-1]
+        thr = float(neg[min(len(neg) - 1, int(a.false_alarm * len(neg)))])
+        policy = dict(policy="false_alarm", target=a.false_alarm)
+    elif a.catch is not None:
         pos = np.sort(top[lab])
         thr = float(pos[min(len(pos) - 1, int(round((1 - a.catch) * len(pos))))] - 1e-4 - a.margin)
         policy = dict(policy="catch", catch=a.catch, margin=a.margin)
