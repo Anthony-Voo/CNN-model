@@ -83,7 +83,7 @@ def test_slow_circuits_are_skipped_without_sigalrm():
     import time
     from ghostgate_cnn import hardset as H
 
-    def slow(*_):
+    def slow(*_, **__):
         t = time.time()
         while time.time() - t < 20:
             pass
@@ -94,7 +94,7 @@ def test_slow_circuits_are_skipped_without_sigalrm():
     try:
         for _ in range(3):
             assert "TimeoutError" in H._job((1, 4, "clean", 0, 0, 0, 0))["error"]
-        H.make = lambda *_: None
+        H.make = lambda *_, **__: None
         assert H._job((1, 4, "clean", 0, 0, 0, 0)) is None
         time.sleep(1.5)                       # a cancelled clock never fires
     finally:

@@ -57,6 +57,11 @@ def report(z, gs, thr):
     out["by_source"] = {k: dict(missed=f"{int((top[lab & (src == k)] <= thr).sum())}/{int((lab & (src == k)).sum())}",
                                 false_alarm=round(float((top[~lab & (src == k)] > thr).mean()), 4))
                         for k in sorted(set(src)) if (lab & (src == k)).any() and (~lab & (src == k)).any()}
+    sty = np.array([g.get("style", "") for g in gs])
+    if len(set(sty)) > 1:                     # synthesis styles (hardset --synth-vary); "new" was never trained on
+        out["by_style"] = {k: dict(missed=f"{int((top[lab & (sty == k)] <= thr).sum())}/{int((lab & (sty == k)).sum())}",
+                                   false_alarm=f"{int((top[~lab & (sty == k)] > thr).sum())}/{int((~lab & (sty == k)).sum())}")
+                           for k in sorted(set(sty))}
     out["missed_by_kind"] = {k: f"{int((top[(kinds == k)] <= thr).sum())}/{int((kinds == k).sum())}"
                              for k in sorted(set(kinds[lab]))}
     # trojan gates: how many of them are flagged in the designs that were caught (localization)

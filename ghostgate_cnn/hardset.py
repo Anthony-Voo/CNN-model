@@ -156,7 +156,7 @@ def whole(rng, lib, max_gates):
 
 
 def make(seed, level, kind, lib, real_frac, actors, n_troj=1, benign_frac=0.0, resynth_frac=0.0, whole_frac=0.0,
-         whole_max=8000):
+         whole_max=8000, synth_vary=0.0, held_styles=False):
     """-> graph dict (as ghostgate.selfplay.graph) + kind / level / source / gates, or None."""
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
@@ -187,11 +187,15 @@ def make(seed, level, kind, lib, real_frac, actors, n_troj=1, benign_frac=0.0, r
             continue
         joint = bool(resynth_frac) and rng.random() < resynth_frac
         if joint:
-            tc = RS.resynth(tc, rng)
+            style, script = "standard", RS.SCRIPT
+            if synth_vary and rng.random() < synth_vary:
+                style = "new" if held_styles and rng.random() < 0.5 else "varied"  # new: never trained on
+                script = RS.recipe(rng, held=style == "new")
+            tc = RS.resynth(tc, rng, script=script)
             if tc is None:
                 continue
         g = graph(tc, C.simulate(tc, rng=rng))
-        g.update(joint=joint, kind=kind, level=level, source=source, seed=seed, n_troj=0 if kind == "clean" else n_troj)
+        g.update(style=style if joint else "as built", joint=joint, kind=kind, level=level, source=source, seed=seed, n_troj=0 if kind == "clean" else n_troj)
         return g
     return None
 
@@ -203,7 +207,7 @@ def _init(src, split, designs=None, regs=None):
     torch.set_num_threads(1)
     if regs is not None:  # a spawned worker (Windows, macOS) does not inherit this
         SP.VIEW["regs"] = regs
-    _W["designs"] = designs
+    _W["designs"], _W["split"] = designs, split
     _W["actors"] = Actors(src)
     libs = {}
     for folder in _W.get("designs") or (DESIGNS, EXTRA, HELD):
@@ -243,7 +247,8 @@ def _job(j):
     seed, level, kind, real_frac, n_troj, *rest = j
     stop = _start_clock(JOB_SECONDS)
     try:
-        g = make(seed, level, kind, _W["lib"], real_frac, _W["actors"], n_troj, *rest)
+        g = make(seed, level, kind, _W["lib"], real_frac, _W["actors"], n_troj, *rest,
+                 held_styles=_W.get("split") == "holdout")
         # numpy across the process boundary (torch would park every tensor in shared memory)
         return g and {k: (v.numpy() if torch.is_tensor(v) else v) for k, v in g.items()}
     except BaseException as e:  # one bad circuit must not sink a long build
@@ -255,8 +260,8 @@ def _job(j):
 
 
 def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq_frac=0.0, benign_frac=0.0,
-         hidden_frac=0.0, resynth_frac=0.0, whole_frac=0.0, whole_max=8000):
-    rest = (benign_frac, resynth_frac, whole_frac, whole_max)
+         hidden_frac=0.0, resynth_frac=0.0, whole_frac=0.0, whole_max=8000, synth_vary=0.0):
+    rest = (benign_frac, resynth_frac, whole_frac, whole_max, synth_vary)
     rng = np.random.default_rng(seed)
     w = np.array([mix.get(k, 1) for k in kinds], float)
     jobs = []
@@ -278,11 +283,12 @@ def plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, mix=MIX, seq
 
 def build(n, seed, levels, split="train", clean_frac=0.4, multi_frac=0.15, real_frac=0.4, workers=None,
           sources=None, kinds=None, log=print, designs=None, seq_frac=0.0, benign_frac=0.0,
-          hidden_frac=0.0, resynth_frac=0.0, whole_frac=0.0, whole_max=8000):
+          hidden_frac=0.0, resynth_frac=0.0, whole_frac=0.0, whole_max=8000, synth_vary=0.0):
     src = dict(default_sources(), **(sources or {}))
     kinds = kinds or Actors(src).kinds()
     jobs = plan(n, seed, levels, kinds, clean_frac, multi_frac, real_frac, seq_frac=seq_frac, benign_frac=benign_frac,
-                hidden_frac=hidden_frac, resynth_frac=resynth_frac, whole_frac=whole_frac, whole_max=whole_max)
+                hidden_frac=hidden_frac, resynth_frac=resynth_frac, whole_frac=whole_frac, whole_max=whole_max,
+                synth_vary=synth_vary)
     workers = workers or max(1, (os.cpu_count() or 2) - 2)
     out, t0, bad = [], time.time(), 0
     ctx = mp.get_context("fork" if START is None and "fork" in mp.get_all_start_methods() else START or "spawn")
@@ -319,6 +325,9 @@ def main(argv=None):
     ap.add_argument("--resynth-frac", type=float, default=0.0,
                     help="share of circuits synthesized as one design after insertion, as real ones are (needs "
                          "--regs and yosys)")
+    ap.add_argument("--synth-vary", type=float, default=0.0,
+                    help="share of the --resynth-frac circuits synthesized in a random style (gate set, optimization) "
+                         "instead of the standard one; --split holdout also uses styles that are never trained on")
     ap.add_argument("--whole-frac", type=float, default=0.0,
                     help="share of the real-design circuits that are an entire design instead of a window")
     ap.add_argument("--whole-max", type=int, default=8000, help="largest design (gates) used whole")
@@ -336,7 +345,8 @@ def main(argv=None):
                a.workers, kinds=a.kinds.split(",") if a.kinds else None,
                designs=a.designs.split(",") if a.designs else None, seq_frac=a.seq_frac,
                benign_frac=(0.5 if a.seq_frac else 0.0) if a.benign_frac is None else a.benign_frac,
-               hidden_frac=a.hidden_frac, resynth_frac=a.resynth_frac, whole_frac=a.whole_frac, whole_max=a.whole_max)
+               hidden_frac=a.hidden_frac, resynth_frac=a.resynth_frac, whole_frac=a.whole_frac, whole_max=a.whole_max,
+               synth_vary=a.synth_vary)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     torch.save(gs, a.out)
     by = {}
