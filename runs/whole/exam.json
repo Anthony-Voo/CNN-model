@@ -1,0 +1,152 @@
+{
+ "runs/whole/start.pt": {
+  "cutoff": 1.579,
+  "trojaned": 739,
+  "clean": 761,
+  "missed": 187,
+  "miss_rate": 0.253,
+  "false_alarm": 0.1708,
+  "auc": 0.86077,
+  "by_source": {
+   "whole": {
+    "missed": "187/739",
+    "false_alarm": 0.1708
+   }
+  },
+  "missed_by_kind": {
+   "att:cnn": "2/20",
+   "att:gnn": "16/39",
+   "att:rnn": "31/44",
+   "camo": "18/29",
+   "expert": "1/8",
+   "gen": "4/42",
+   "random": "1/11",
+   "seq:counter": "9/91",
+   "seq:event": "29/102",
+   "seq:flag": "7/102",
+   "seq:fsm": "44/100",
+   "seq:hidden": "11/39",
+   "seq:write": "11/99",
+   "stealthy": "3/13"
+  },
+  "gate_precision": 0.8261,
+  "gate_recall": 0.1827,
+  "false_alarm_when_catching": {
+   "100%": {
+    "cutoff": -2.206,
+    "false_alarm": 0.9501
+   },
+   "99.5%": {
+    "cutoff": -1.076,
+    "false_alarm": 0.8699
+   },
+   "99%": {
+    "cutoff": -0.388,
+    "false_alarm": 0.7937
+   }
+  },
+  "gates_per_second": 78834,
+  "it": 452400,
+  "views": 1
+ },
+ "runs/whole/final_best.pt": {
+  "cutoff": 1.196,
+  "trojaned": 739,
+  "clean": 761,
+  "missed": 123,
+  "miss_rate": 0.1664,
+  "false_alarm": 0.2615,
+  "auc": 0.88457,
+  "by_source": {
+   "whole": {
+    "missed": "123/739",
+    "false_alarm": 0.2615
+   }
+  },
+  "missed_by_kind": {
+   "att:cnn": "3/20",
+   "att:gnn": "15/39",
+   "att:rnn": "26/44",
+   "camo": "14/29",
+   "expert": "1/8",
+   "gen": "3/42",
+   "random": "1/11",
+   "seq:counter": "8/91",
+   "seq:event": "12/102",
+   "seq:flag": "4/102",
+   "seq:fsm": "16/100",
+   "seq:hidden": "7/39",
+   "seq:write": "11/99",
+   "stealthy": "2/13"
+  },
+  "gate_precision": 0.7076,
+  "gate_recall": 0.3493,
+  "false_alarm_when_catching": {
+   "100%": {
+    "cutoff": -1.812,
+    "false_alarm": 0.9238
+   },
+   "99.5%": {
+    "cutoff": -0.661,
+    "false_alarm": 0.8279
+   },
+   "99%": {
+    "cutoff": -0.522,
+    "false_alarm": 0.8173
+   }
+  },
+  "gates_per_second": 73150,
+  "it": 452400,
+  "views": 1
+ },
+ "runs/whole/final_latest.pt": {
+  "cutoff": 1.049,
+  "trojaned": 739,
+  "clean": 761,
+  "missed": 106,
+  "miss_rate": 0.1434,
+  "false_alarm": 0.23,
+  "auc": 0.90309,
+  "by_source": {
+   "whole": {
+    "missed": "106/739",
+    "false_alarm": 0.23
+   }
+  },
+  "missed_by_kind": {
+   "att:cnn": "3/20",
+   "att:gnn": "12/39",
+   "att:rnn": "21/44",
+   "camo": "14/29",
+   "expert": "1/8",
+   "gen": "2/42",
+   "random": "3/11",
+   "seq:counter": "6/91",
+   "seq:event": "9/102",
+   "seq:flag": "4/102",
+   "seq:fsm": "12/100",
+   "seq:hidden": "8/39",
+   "seq:write": "9/99",
+   "stealthy": "2/13"
+  },
+  "gate_precision": 0.6794,
+  "gate_recall": 0.4007,
+  "false_alarm_when_catching": {
+   "100%": {
+    "cutoff": -1.748,
+    "false_alarm": 0.9277
+   },
+   "99.5%": {
+    "cutoff": -1.313,
+    "false_alarm": 0.8791
+   },
+   "99%": {
+    "cutoff": -0.811,
+    "false_alarm": 0.795
+   }
+  },
+  "gates_per_second": 78333,
+  "it": 452400,
+  "views": 1
+ }
+}
